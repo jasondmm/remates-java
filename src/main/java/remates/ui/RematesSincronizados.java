@@ -213,6 +213,45 @@ public class RematesSincronizados extends JInternalFrame {
                 t.getColumnModel().getColumn(c).setCellEditor(new EditorCelda(m.getColumnName(c)));
             }
             t.getRowSorter().addRowSorterListener(e -> refrescarNumeros(t));
+            t.addMouseListener(new java.awt.event.MouseAdapter() {
+                @Override
+                public void mouseClicked(java.awt.event.MouseEvent e) {
+                    int fila = t.rowAtPoint(e.getPoint());
+                    int col = t.columnAtPoint(e.getPoint());
+                    if (e.getClickCount() != 2 || !SwingUtilities.isLeftMouseButton(e) || fila < 0 || col < 0) {
+                        return;
+                    }
+                    if (e.isControlDown()) {
+                        editar(t, fila, col);
+                    } else {
+                        alternarFondo(t, fila, col);
+                    }
+                }
+            });
+            // Enter edits the selected cell (instead of moving down); inside the editor Enter still saves
+            t.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                .put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "editarCelda");
+            t.getActionMap().put("editarCelda", new AbstractAction() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    if (t.isEditing()) {   // editing started by typing keeps the focus on the table: Enter saves
+                        t.getCellEditor().stopCellEditing();
+                        return;
+                    }
+                    editar(t, t.getSelectionModel().getLeadSelectionIndex(),
+                        t.getColumnModel().getSelectionModel().getLeadSelectionIndex());
+                }
+            });
+            JTable numeros = cabecera(t).numeros();
+            numeros.addMouseListener(new java.awt.event.MouseAdapter() {
+                @Override
+                public void mouseClicked(java.awt.event.MouseEvent e) {
+                    int fila = numeros.rowAtPoint(e.getPoint());
+                    if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e) && fila >= 0) {
+                        alternarFondo(t, fila, -1);
+                    }
+                }
+            });
         }
         tabs.addTab("", numerosT.scroll());
         tabs.addTab("", numerosV.scroll());
@@ -542,6 +581,47 @@ public class RematesSincronizados extends JInternalFrame {
         historial.hacer(new Cambios.FormatearCeldas(modeloActual().hoja, celdas, cambio, descripcion));
     }
 
+    /** Opens the cell editor (Enter, Ctrl+double-click; F2 and typing also work). */
+    private void editar(JTable t, int fila, int col) {
+        if (fila < 0 || col < 0 || fila >= t.getRowCount() || col >= t.getColumnCount()) {
+            return;
+        }
+        t.changeSelection(fila, col, false, false);
+        if (t.editCellAt(fila, col) && t.getEditorComponent() != null) {
+            t.getEditorComponent().requestFocusInWindow();
+        }
+    }
+
+    /**
+     * Double-click on a cell (or on a row number, {@code colVista} = -1: the whole row): fills it with the "Fondo"
+     * button's color, or, when it already has a fill (white counts as none), removes the fill.
+     */
+    private void alternarFondo(JTable t, int filaVista, int colVista) {
+        HojaSincronizada hoja = ((ModeloHoja) t.getModel()).hoja;
+        if (hoja == null || !fondo.aplicar.isEnabled()) {
+            return;
+        }
+        if (t.isEditing()) {
+            t.getCellEditor().cancelCellEditing();
+        }
+        FilaSincronizada fila = hoja.filas().get(t.convertRowIndexToModel(filaVista));
+        List<Cambios.Celda> celdas = new ArrayList<>();
+        if (colVista >= 0) {
+            celdas.add(new Cambios.Celda(fila, t.convertColumnIndexToModel(colVista)));
+        } else {
+            for (int c = 0; c < t.getColumnCount(); c++) {
+                celdas.add(new Cambios.Celda(fila, c));
+            }
+        }
+        boolean conFondo = celdas.stream().anyMatch(c -> {
+            Color f = c.celda().getFormato().fondo();
+            return f != null && !Color.WHITE.equals(f);
+        });
+        Color nuevo = conFondo ? null : fondo.color;
+        historial.hacer(new Cambios.FormatearCeldas(hoja, celdas, f -> f.conFondo(nuevo),
+            conFondo ? "Quitar color de fondo" : "Color de fondo"));
+    }
+
     /** Bold / italic / ...: on when not every selected cell has it, off otherwise. */
     private void alternar(java.util.function.Predicate<Formato> tiene,
                           java.util.function.BiFunction<Formato, Boolean, Formato> poner, String descripcion) {
@@ -797,7 +877,8 @@ public class RematesSincronizados extends JInternalFrame {
 
     // ------------------------------------------------------------------ cell editor with validation
 
-    /** Amounts accept 20.000.000 / 20,000,000.00 (saved as numbers); dates must be dd/mm/aaaa; empty = empty cell. */
+    /** Amounts accept 20.000.000 / 20,000,000.00 (saved as numbers); dates must be dd/mm/aaaa; empty = empty cell.
+     * Started with Enter, Ctrl+double-click, F2 or by typing (plain double-click is the fill toggle). */
     private static final class EditorCelda extends DefaultCellEditor {
         private final JTextField campo;
         private final String columna;
@@ -807,7 +888,7 @@ public class RematesSincronizados extends JInternalFrame {
             super(new JTextField());
             this.campo = (JTextField) getComponent();
             this.columna = columna;
-            setClickCountToStart(2);
+            setClickCountToStart(Integer.MAX_VALUE);   // mouse: only Ctrl+double-click (see editar)
         }
 
         @Override
